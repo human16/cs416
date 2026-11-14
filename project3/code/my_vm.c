@@ -3,15 +3,24 @@
 /*
 Function responsible for allocating and setting your physical memory 
 */
+
+void *physical_mem;
+pde_t *page_directory;
+unsigned char *physical_bitmap = NULL;
+unsigned char *virtual_bitmap = NULL;
+
 void set_physical_mem() {
 
     //Allocate physical memory using mmap or malloc; this is the total size of
     //your memory you are simulating
 
-    
+    physical_mem = malloc(MEMSIZE);
+    memset(physical_mem, 0, MEMSIZE);
+
     //HINT: Also calculate the number of physical and virtual pages and allocate
     //virtual and physical bitmaps and initialize them
 
+    page_directory = (pde_t *)physical_mem;
 }
 
 
