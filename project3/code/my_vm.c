@@ -9,13 +9,34 @@ pde_t *page_directory;
 unsigned char *physical_bitmap = NULL;
 unsigned char *virtual_bitmap = NULL;
 
+unsigned long long num_phys_pages = 0;
+unsigned long long num_virt_pages = 0;
+
+int offset_bits = 0;
+int outer_bits = 0;
+int inner_bits = 0;
+
 void set_physical_mem() {
 
     //Allocate physical memory using mmap or malloc; this is the total size of
     //your memory you are simulating
 
+    offset_bits = __builtin_ctz(PGSIZE);
+    outer_bits = (32 - offset_bits) / 2;
+    inner_bits = (32 - offset_bits) - outer_bits;
+
     physical_mem = malloc(MEMSIZE);
     memset(physical_mem, 0, MEMSIZE);
+
+    num_phys_pages = (unsigned long long)MEMSIZE / PGSIZE;
+    num_virt_pages = (unsigned long long)MAX_MEMSIZE / PGSIZE;
+
+    physical_bitmap = (unsigned char *)calloc(num_phys_pages / 8, sizeof(unsigned char));
+    virtual_bitmap = (unsigned char *)calloc(num_virt_pages / 8, sizeof(unsigned char));
+    if (!physical_bitmap || !virtual_bitmap) {
+        perror("Bitmap allocation failed");
+        exit(1);
+    }
 
     //HINT: Also calculate the number of physical and virtual pages and allocate
     //virtual and physical bitmaps and initialize them
@@ -28,8 +49,7 @@ void set_physical_mem() {
  * Part 2: Add a virtual to physical page translation to the TLB.
  * Feel free to extend the function arguments or return type.
  */
-int
-add_TLB(void *va, void *pa)
+int add_TLB(void *va, void *pa)
 {
 
     /*Part 2 HINT: Add a virtual to physical page translation to the TLB */
@@ -43,8 +63,7 @@ add_TLB(void *va, void *pa)
  * Returns the physical page address.
  * Feel free to extend this function and change the return type.
  */
-pte_t *
-check_TLB(void *va) {
+pte_t *check_TLB(void *va) {
 
     /* Part 2: TLB lookup code here */
 
@@ -58,8 +77,7 @@ check_TLB(void *va) {
  * Part 2: Print TLB miss rate.
  * Feel free to extend the function arguments or return type.
  */
-void
-print_TLB_missrate()
+void print_TLB_missrate()
 {
     double miss_rate = 0;	
 
@@ -81,11 +99,14 @@ pte_t *translate(pde_t *pgdir, void *va) {
     /* Part 1 HINT: Get the Page directory index (1st level) Then get the
     * 2nd-level-page table index using the virtual address.  Using the page
     * directory index and page table index get the physical address.
-    *
-    * Part 2 HINT: Check the TLB before performing the translation. If
+    */
+    
+    
+    
+    /* Part 2 HINT: Check the TLB before performing the translation. If
     * translation exists, then you can return physical address from the TLB.
     */
-
+    
 
     //If translation not successful, then return NULL
     return NULL; 
@@ -98,8 +119,7 @@ as an argument, and sets a page table entry. This function will walk the page
 directory to see if there is an existing mapping for a virtual address. If the
 virtual address is not present, then a new entry will be added
 */
-int
-page_map(pde_t *pgdir, void *va, void *pa)
+int page_map(pde_t *pgdir, void *va, void *pa)
 {
 
     /*HINT: Similar to translate(), find the page directory (1st level)
