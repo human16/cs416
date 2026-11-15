@@ -473,7 +473,7 @@ int put_value(void *va, void *val, int size) {
     if (!val || !valid_range_locked(va, size)) {
         fprintf(stderr, "put_value: invalid virtual address range\n");
         pthread_mutex_unlock(&vm_lock);
-        return -1;
+        exit(EXIT_FAILURE);
     }
 
     uintptr_t addr = (uintptr_t)va;
@@ -484,8 +484,9 @@ int put_value(void *va, void *val, int size) {
             chunk = size - copied;
         pte_t *pa = translate_locked(page_directory, (void *)addr);
         if (!pa) {
+            fprintf(stderr, "put_value: unmapped address\n");
             pthread_mutex_unlock(&vm_lock);
-            return -1;
+            exit(EXIT_FAILURE);
         }
         memcpy(pa, (unsigned char *)val + copied, (size_t)chunk);
         addr += chunk;
@@ -506,7 +507,7 @@ void get_value(void *va, void *val, int size) {
     if (!val || !valid_range_locked(va, size)) {
         fprintf(stderr, "get_value: invalid virtual address range\n");
         pthread_mutex_unlock(&vm_lock);
-        return;
+        exit(EXIT_FAILURE);
     }
 
     uintptr_t addr = (uintptr_t)va;
@@ -517,8 +518,9 @@ void get_value(void *va, void *val, int size) {
             chunk = size - copied;
         pte_t *pa = translate_locked(page_directory, (void *)addr);
         if (!pa) {
+            fprintf(stderr, "get_value: unmapped address\n");
             pthread_mutex_unlock(&vm_lock);
-            return;
+            exit(EXIT_FAILURE);
         }
         memcpy((unsigned char *)val + copied, pa, (size_t)chunk);
         addr += chunk;
