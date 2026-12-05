@@ -35,8 +35,18 @@ bitmap_t data_bitmap;
 int get_avail_ino() {
 
 	// Step 1: Read inode bitmap from disk
+	bio_read(sb.i_bitmap_blk, inode_bitmap);
 	
 	// Step 2: Traverse inode bitmap to find an available slot
+	for (int i = 0; i < sb.max_inum; i++) {
+		if (get_bitmap(inode_bitmap, i) == 0) {
+			set_bitmap(inode_bitmap, i);
+			bio_write(sb.i_bitmap_blk, inode_bitmap);
+			return i;
+		}
+	}
+
+	return -1;
 
 	// Step 3: Update inode bitmap and write to disk 
 
@@ -49,9 +59,18 @@ int get_avail_ino() {
 int get_avail_blkno() {
 
 	// Step 1: Read data block bitmap from disk
-	
-	// Step 2: Traverse data block bitmap to find an available slot
+	bio_read(sb.d_bitmap_blk, data_bitmap);
 
+	// Step 2: Traverse data block bitmap to find an available slot
+	for (int i = 0; i < sb.max_dnum; i++) {
+		if (get_bitmap(data_bitmap, i) == 0) {
+			set_bitmap(data_bitmap, i);
+			bio_write(sb.d_bitmap_blk, data_bitmap);
+			return i;
+		}
+	}
+
+	return -1;
 	// Step 3: Update data block bitmap and write to disk 
 
 	return 0;
@@ -62,11 +81,16 @@ int get_avail_blkno() {
  */
 int readi(uint16_t ino, struct inode *inode) {
 
-  // Step 1: Get the inode's on-disk block number
+	// Step 1: Get the inode's on-disk block number
+	int block_num = sb.i_start_blk + (ino / (BLOCK_SIZE / sizeof(struct inode)));
 
-  // Step 2: Get offset of the inode in the inode on-disk block
+	// Step 2: Get offset of the inode in the inode on-disk block
+	int offset = (ino % (BLOCK_SIZE / sizeof(struct inode))) * sizeof(struct inode);
 
-  // Step 3: Read the block from disk and then copy into inode structure
+	// Step 3: Read the block from disk and then copy into inode structure
+	char buf[BLOCK_SIZE];
+	bio_read(block_num, buf);
+	memcpy(inode, buf + offset, sizeof(struct inode));
 
 	return 0;
 }
@@ -74,10 +98,16 @@ int readi(uint16_t ino, struct inode *inode) {
 int writei(uint16_t ino, struct inode *inode) {
 
 	// Step 1: Get the block number where this inode resides on disk
-	
+	int block_num = sb.i_start_blk + (ino / (BLOCK_SIZE / sizeof(struct inode)));
+
 	// Step 2: Get the offset in the block where this inode resides on disk
+	int offset = (ino % (BLOCK_SIZE / sizeof(struct inode))) * sizeof(struct inode);
 
 	// Step 3: Write inode to disk 
+	char buf[BLOCK_SIZE];
+	bio_read(block_num, buf);
+	memcpy(buf + offset, inode, sizeof(struct inode));
+	bio_write(block_num, buf);
 
 	return 0;
 }
@@ -88,20 +118,35 @@ int writei(uint16_t ino, struct inode *inode) {
  */
 int dir_find(uint16_t ino, const char *fname, size_t name_len, struct dirent *dirent) {
 
-  // Step 1: Call readi() to get the inode using ino (inode number of current directory)
+	// Step 1: Call readi() to get the inode using ino (inode number of current directory)
+	struct inode dir_inode;	
+	readi(ino, &dir_inode);
 
-  // Step 2: Get data block of current directory from inode
+	// Step 2: Get data block of current directory from inode
+	int block_num = dir_inode.direct_ptr[0];
 
-  // Step 3: Read directory's data block and check each directory entry.
-  //If the name matches, then copy directory entry to dirent structure
 
-	return 0;
+	// Step 3: Read directory's data block and check each directory entry.
+	//If the name matches, then copy directory entry to dirent structure
+	bio_read(block_num, dirent);
+	for (int i = 0; i < dir_inode.size / sizeof(struct dirent); i++) {
+		if (dirent[i].valid && dirent[i].len == name_len && strncmp(dirent[i].name, fname, name_len) == 0) {
+			memcpy(dirent, &dirent[i], sizeof(struct dirent));
+			return 0;
+		}
+	}
+
+	return -1;
 }
 
 int dir_add(struct inode dir_inode, uint16_t f_ino, const char *fname, size_t name_len) {
 
 	// Step 1: Read dir_inode's data block and check each directory entry of dir_inode
+	int block_num = dir_inode.direct_ptr[0];
+	char buf[BLOCK_SIZE];
+	bio_read(block_num, buf);
 	
+
 	// Step 2: Check if fname (directory name) is already used in other entries
 
 	// Step 3: Add directory entry in dir_inode's data block and write to disk
