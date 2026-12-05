@@ -186,18 +186,16 @@ int rufs_mkfs() {
 	root_inode.ino = 0;
 	root_inode.valid = 1;
 	root_inode.size = 0;
-	root_inode.type = S_IFDIR; // check rufs.h for your exact directory type macro
+	root_inode.type = S_IFDIR;
 	root_inode.link = 2;
 	root_inode.direct_ptr[0] = sb.d_start_blk;
 
-	// populate vstat (if your struct inode contains a struct stat vstat)
 	root_inode.vstat.st_mode = S_IFDIR | 0755;
 	root_inode.vstat.st_nlink = 2;
 	root_inode.vstat.st_uid = getuid();
 	root_inode.vstat.st_gid = getgid();
 	time(&root_inode.vstat.st_mtime);
 
-	// zero out the root directory's data block on disk so entries start invalid
 	char zero_blk[BLOCK_SIZE];
 	memset(zero_blk, 0, BLOCK_SIZE);
 	bio_write(sb.d_start_blk, zero_blk);
