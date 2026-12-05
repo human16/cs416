@@ -172,8 +172,8 @@ int rufs_mkfs() {
 	memset(data_bitmap, 0, BLOCK_SIZE);
 
 	// update bitmap information for root directory
-	set_bit(inode_bitmap, 0);
-	set_bit(data_bitmap, 0);
+	set_bitmap(inode_bitmap, 0);
+	set_bitmap(data_bitmap, 0);
 
 	// write to diskfile
 	bio_write(sb.i_bitmap_blk, inode_bitmap);
@@ -200,7 +200,6 @@ int rufs_mkfs() {
 	memset(zero_blk, 0, BLOCK_SIZE);
 	bio_write(sb.d_start_blk, zero_blk);
 
-	// write root inode to disk (inode 0)
 	writei(0, &root_inode);
 
 	return 0;
@@ -213,6 +212,18 @@ int rufs_mkfs() {
 static void *rufs_init(struct fuse_conn_info *conn) {
 
 	// Step 1a: If disk file is not found, call mkfs
+	if (dev_open(diskfile_path) == -1) {
+		rufs_mkfs();
+	} else {
+		char buf[BLOCK_SIZE];
+		bio_read(0, buf);
+		memcpy(&sb, buf, sizeof(struct superblock));
+
+		inode_bitmap = (bitmap_t)malloc(BLOCK_SIZE);
+		data_bitmap = (bitmap_t)malloc(BLOCK_SIZE);
+		bio_read(sb.i_bitmap_blk, inode_bitmap);
+		bio_read(sb.d_bitmap_blk, data_bitmap);
+	}
 
   // Step 1b: If disk file is found, just initialize in-memory data structures
   // and read superblock from disk
