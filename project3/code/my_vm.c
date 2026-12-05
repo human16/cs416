@@ -55,7 +55,7 @@ static void *frame_address(unsigned int frame) {
 static int frame_number(void *pa) {
     uintptr_t base = (uintptr_t)physical_mem;
     uintptr_t addr = (uintptr_t)pa;
-    if (addr < base || addr - base >= (uintptr_t)MEMSIZE ||
+    if (addr < base || addr - base >= (uintptr_t)MEMSIZE || // for the last variable, why are we type casting it to the type it already is?
         (addr - base) % PGSIZE != 0)
         return -1;
     return (int)((addr - base) / PGSIZE);
