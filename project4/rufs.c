@@ -268,7 +268,7 @@ int get_node_by_path(const char *path, uint16_t ino, struct inode *inode) {
 	char *token = strtok(mod_path, "/");
 	while (token != NULL) {
 		struct dirent dir_entry;
-		if (dir_find(ino, token, strlen(token), &dir_entry) == -1) {
+		if (dir_find(ino, token, strlen(token), &dir_entry) < 0) {
 			free(mod_path);
 			return -ENOENT;
 		}
@@ -390,12 +390,23 @@ static void rufs_destroy(void *userdata) {
 static int rufs_getattr(const char *path, struct stat *stbuf) {
 
 	// Step 1: call get_node_by_path() to get inode from path
-
+	struct inode inode;
+	if (get_node_by_path(path, 0, &inode) < 0) {
+		return -ENOENT;
+	}
 	// Step 2: fill attribute of file into stbuf from inode
-
-		stbuf->st_mode   = S_IFDIR | 0755;
-		stbuf->st_nlink  = 2;
-		time(&stbuf->st_mtime);
+	memset(stbuf, 0, sizeof(struct stat));
+	stbuf->st_ino    = inode.ino;
+	stbuf->st_uid    = getuid();
+	stbuf->st_gid    = getgid();
+	stbuf->st_size   = inode.size;
+	stbuf->st_nlink  = inode.link;
+	if (inode.type == S_IFDIR) {
+		stbuf->st_mode = S_IFDIR | 0755;
+	} else {
+		stbuf->st_mode = S_IFREG | 0644;
+	}
+	stbuf->st_mtime  = inode.vstat.st_mtime;
 
 	return 0;
 }
@@ -403,6 +414,18 @@ static int rufs_getattr(const char *path, struct stat *stbuf) {
 static int rufs_opendir(const char *path, struct fuse_file_info *fi) {
 
 	// Step 1: Call get_node_by_path() to get inode from path
+
+	struct inode inode;
+	if (get_node_by_path(path, 0, &inode) < 0) {
+		return -1;
+	}
+
+	if (inode.type != S_IFDIR) {
+		return -ENOTDIR;
+	}
+
+
+	fi->fh = inode.ino;
 
 	// Step 2: If not find, return -1
 
@@ -412,8 +435,27 @@ static int rufs_opendir(const char *path, struct fuse_file_info *fi) {
 static int rufs_readdir(const char *path, void *buffer, fuse_fill_dir_t filler, off_t offset, struct fuse_file_info *fi) {
 
 	// Step 1: Call get_node_by_path() to get inode from path
+	struct inode inode;
+	if (get_node_by_path(path, 0, &inode) < 0) {
+		return -1;
+	}
 
 	// Step 2: Read directory entries from its data blocks, and copy them to filler
+	readi(inode.ino, &inode);
+	int entries_per_blk = BLOCK_SIZE / sizeof(struct dirent);
+	char buf[BLOCK_SIZE];
+	struct dirent *entries = (struct dirent *)buf;
+	for (int i = 0; i < 16; i++) {
+		if (inode.direct_ptr[i] == 0) {
+			continue;
+		}
+		bio_read(inode.direct_ptr[i], entries);
+		for (int j = 0; j < entries_per_blk; j++) {
+			if (entries[j].valid) {
+				filler(buffer, entries[j].name, NULL, 0);
+			}
+		}
+	}
 
 	return 0;
 }
@@ -480,6 +522,12 @@ static int rufs_create(const char *path, mode_t mode, struct fuse_file_info *fi)
 static int rufs_open(const char *path, struct fuse_file_info *fi) {
 
 	// Step 1: Call get_node_by_path() to get inode from path
+	struct inode inode;
+	if (get_node_by_path(path, 0, &inode) < 0) {
+		return -1;
+	}
+
+	fi->fh = inode.ino;
 
 	// Step 2: If not find, return -1
 
