@@ -141,21 +141,81 @@ int dir_find(uint16_t ino, const char *fname, size_t name_len, struct dirent *di
 
 int dir_add(struct inode dir_inode, uint16_t f_ino, const char *fname, size_t name_len) {
 
-	// Step 1: Read dir_inode's data block and check each directory entry of dir_inode
-	int block_num = dir_inode.direct_ptr[0];
-	char buf[BLOCK_SIZE];
-	bio_read(block_num, buf);
-	
+	// Step 1: Read dir_inode's data block and check each directory entry of dir_inode;
+	int entries_per_blk = BLOCK_SIZE / sizeof(struct dirent);
+	struct dirent entries[entries_per_blk];
+
+	int free_blk_idx = -1;
+	int free_entry_idx = -1;
 
 	// Step 2: Check if fname (directory name) is already used in other entries
+	for (int i = 0; i < 16; i++) { // 16 = number of direct_ptr entries in rufs.h
+		if (dir_inode.direct_ptr[i] == 0) {
+			continue;
+		}
+
+		bio_read(dir_inode.direct_ptr[i], entries);
+
+		for (int j = 0; j < entries_per_blk; j++) {
+			if (entries[j].valid) {
+				if (strcmp(entries[j].name, fname) == 0) {
+					return -EEXIST; 
+				}
+			} else if (free_blk_idx == -1) {
+				free_blk_idx = i;
+				free_entry_idx = j;
+			}
+		}
+	}
 
 	// Step 3: Add directory entry in dir_inode's data block and write to disk
+	if (free_blk_idx != -1) {
+		bio_read(dir_inode.direct_ptr[free_blk_idx], entries);
+		entries[free_entry_idx].ino = f_ino;
+		entries[free_entry_idx].valid = 1;
+		entries[free_entry_idx].len = name_len;
+		strncpy(entries[free_entry_idx].name, fname, name_len);
+		entries[free_entry_idx].name[name_len] = '\0';
+
+		bio_write(dir_inode.direct_ptr[free_blk_idx], entries);
+	} else {
+		int new_ptr_idx = -1;
+		for (int i = 0; i < 16; i++) {
+			if (dir_inode.direct_ptr[i] == 0) {
+				new_ptr_idx = i;
+				break;
+			}
+		}
+		if (new_ptr_idx == -1) {
+			return -ENOSPC; 
+		}
+
+		int new_blk = get_avail_blkno();
+		if (new_blk < 0) {
+			return -ENOSPC;
+		}
+
+		memset(entries, 0, BLOCK_SIZE);
+		entries[0].ino = f_ino;
+		entries[0].valid = 1;
+		entries[0].len = name_len;
+		strncpy(entries[0].name, fname, name_len);
+		entries[0].name[name_len] = '\0';
+
+		bio_write(new_blk, entries);
+		dir_inode.direct_ptr[new_ptr_idx] = new_blk;
+	}
+	
 
 	// Allocate a new data block for this directory if it does not exist
 
 	// Update directory inode
+	dir_inode.size += sizeof(struct dirent);
+	time(&dir_inode.vstat.st_mtime);
 
 	// Write directory entry
+	writei(dir_inode.ino, &dir_inode);
+
 
 	return 0;
 }
