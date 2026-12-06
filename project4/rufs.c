@@ -143,7 +143,8 @@ int dir_add(struct inode dir_inode, uint16_t f_ino, const char *fname, size_t na
 
 	// Step 1: Read dir_inode's data block and check each directory entry of dir_inode;
 	int entries_per_blk = BLOCK_SIZE / sizeof(struct dirent);
-	struct dirent entries[entries_per_blk];
+	char buf[BLOCK_SIZE];
+	struct dirent *entries = (struct dirent *)buf;
 
 	int free_blk_idx = -1;
 	int free_entry_idx = -1;
@@ -223,12 +224,32 @@ int dir_add(struct inode dir_inode, uint16_t f_ino, const char *fname, size_t na
 int dir_remove(struct inode dir_inode, const char *fname, size_t name_len) {
 
 	// Step 1: Read dir_inode's data block and checks each directory entry of dir_inode
-	
+	int entries_per_blk = BLOCK_SIZE / sizeof(struct dirent);
+	char buf[BLOCK_SIZE];
+	struct dirent *entries = (struct dirent *)buf;
 	// Step 2: Check if fname exist
+	for (int i = 0; i < 16; i++) {
+		if (dir_inode.direct_ptr[i] == 0) {
+			continue;
+		}
+
+		bio_read(dir_inode.direct_ptr[i], entries);
+
+		for (int j = 0; j < entries_per_blk; j++) {
+			if (entries[j].valid && entries[j].len == name_len && strncmp(entries[j].name, fname, name_len) == 0) {
+				entries[j].valid = 0;
+				bio_write(dir_inode.direct_ptr[i], entries);
+				dir_inode.size -= sizeof(struct dirent);
+				time(&dir_inode.vstat.st_mtime);
+				writei(dir_inode.ino, &dir_inode);
+				return 0;
+			}
+		}
+	}
 
 	// Step 3: If exist, then remove it from dir_inode's data block and write to disk
 
-	return 0;
+	return -ENOENT;
 }
 
 /* 
@@ -238,6 +259,26 @@ int get_node_by_path(const char *path, uint16_t ino, struct inode *inode) {
 	
 	// Step 1: Resolve the path name, walk through path, and finally, find its inode.
 	// Note: You could either implement it in a iterative way or recursive way
+	if (strcmp(path, "/") == 0) {
+		readi(ino, inode);
+		return 0;
+	}
+
+	char *mod_path = strdup(path);
+	char *token = strtok(mod_path, "/");
+	while (token != NULL) {
+		struct dirent dir_entry;
+		if (dir_find(ino, token, strlen(token), &dir_entry) == -1) {
+			free(mod_path);
+			return -ENOENT;
+		}
+
+		readi(dir_entry.ino, inode);
+		ino = dir_entry.ino;
+		token = strtok(NULL, "/");
+	}
+
+	free(mod_path);
 
 	return 0;
 }
