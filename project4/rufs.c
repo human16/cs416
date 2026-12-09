@@ -583,16 +583,58 @@ static int rufs_releasedir(const char *path, struct fuse_file_info *fi) {
 static int rufs_create(const char *path, mode_t mode, struct fuse_file_info *fi) {
 
 	// Step 1: Use dirname() and basename() to separate parent directory path and target file name
+	char parent_buf[PATH_MAX];
+	char base_buf[PATH_MAX];
+	strncpy(parent_buf, path, PATH_MAX - 1);
+	parent_buf[PATH_MAX - 1] = '\0';
+	strncpy(base_buf, path, PATH_MAX - 1);
+	base_buf[PATH_MAX - 1] = '\0';
+
+	char *parent_path = dirname(parent_buf);
+	char *base_name   = basename(base_buf);
 
 	// Step 2: Call get_node_by_path() to get inode of parent directory
+	struct inode target_inode;
+	if (get_node_by_path(parent_path, 0, &target_inode) < 0) {
+		return -ENOENT;
+	}
 
 	// Step 3: Call get_avail_ino() to get an available inode number
+	uint16_t ino = get_avail_ino();
+	if (ino < 0) {
+		return -ENOSPC;
+	}
 
 	// Step 4: Call dir_add() to add directory entry of target file to parent directory
+	int ret = dir_add(target_inode, (uint16_t)ino, base_name, strlen(base_name));
+	if (ret < 0) {
+		return ret;
+	}
 
 	// Step 5: Update inode for target file
+	struct inode new_inode;
+	memset(&new_inode, 0, sizeof(struct inode));
+	new_inode.ino = ino;
+	new_inode.valid = 1;
+	new_inode.size = 0;
+	new_inode.type = S_IFDIR;
+	new_inode.link = 2; 
+	new_inode.direct_ptr[0] = get_avail_blkno(); 
+	if (new_inode.direct_ptr[0] < 0) {
+		return -ENOSPC;
+	}
+	char zero_blk[BLOCK_SIZE];
+	memset(zero_blk, 0, BLOCK_SIZE);
+	bio_write(new_inode.direct_ptr[0], zero_blk);
+	time(&new_inode.vstat.st_mtime);
+	new_inode.vstat.st_mode = S_IFDIR | mode;
+	new_inode.vstat.st_nlink = 2;
+	new_inode.vstat.st_uid = getuid();
+	new_inode.vstat.st_gid = getgid();
+	
 
 	// Step 6: Call writei() to write inode to disk
+	writei(ino, &new_inode);
 
 	return 0;
 }
@@ -615,41 +657,159 @@ static int rufs_open(const char *path, struct fuse_file_info *fi) {
 static int rufs_read(const char *path, char *buffer, size_t size, off_t offset, struct fuse_file_info *fi) {
 
 	// Step 1: You could call get_node_by_path() to get inode from path
+	struct inode target_inode;
+	if (get_node_by_path(path, 0, &target_inode) < 0) {
+		return -ENOENT;
+	}
+	if (offset >= target_inode.size) {
+		return 0;
+	}
+	if (offset + size > target_inode.size) {
+		size = target_inode.size - offset;
+	}
 
 	// Step 2: Based on size and offset, read its data blocks from disk
+	// Step 3: Copy the correct amount of data from offset to buffer
+	char buf[BLOCK_SIZE];
+	size_t bytes_read = 0;
 
-	// Step 3: copy the correct amount of data from offset to buffer
+	while (bytes_read < size) {
+		size_t cur_offset = offset + bytes_read;
+		int blk_idx = cur_offset / BLOCK_SIZE;
+		int blk_offset = cur_offset % BLOCK_SIZE;
 
-	// Note: this function should return the amount of bytes you copied to buffer
-	return 0;
+		if (blk_idx >= 16) {
+			break;
+		}
+
+		size_t bytes_to_read = BLOCK_SIZE - blk_offset;
+		if (bytes_to_read > size - bytes_read) {
+			bytes_to_read = size - bytes_read;
+		}
+
+		if (target_inode.direct_ptr[blk_idx] == 0) {
+			memset(buffer + bytes_read, 0, bytes_to_read);
+		} else {
+			bio_read(target_inode.direct_ptr[blk_idx], buf);
+			memcpy(buffer + bytes_read, buf + blk_offset, bytes_to_read);
+		}
+
+		bytes_read += bytes_to_read;
+	}
+
+	// Note: this function should return the amount of bytes you read from disk
+	return bytes_read;
 }
 
 static int rufs_write(const char *path, const char *buffer, size_t size, off_t offset, struct fuse_file_info *fi) {
+	
 	// Step 1: You could call get_node_by_path() to get inode from path
+	struct inode target_inode;
+	if (get_node_by_path(path, 0, &target_inode) < 0) {
+		return -ENOENT;
+	}
 
 	// Step 2: Based on size and offset, read its data blocks from disk
+	char buf[BLOCK_SIZE];
+	size_t bytes_written = 0;
+
+	while (bytes_written < size) {
+		size_t cur_offset = offset + bytes_written;
+		int blk_idx = cur_offset / BLOCK_SIZE;
+		int blk_offset = cur_offset % BLOCK_SIZE;
+
+		if (blk_idx >= 16) {
+			if (bytes_written == 0) {
+				return -EFBIG;
+			}
+			break;
+		}
+
+		size_t bytes_to_write = BLOCK_SIZE - blk_offset;
+		if (bytes_to_write > size - bytes_written) {
+			bytes_to_write = size - bytes_written;
+		}
+
+		if (target_inode.direct_ptr[blk_idx] == 0) {
+			int new_blk = get_avail_blkno();
+			if (new_blk < 0) {
+				if (bytes_written == 0) {
+					return -ENOSPC;
+				}
+				break;
+			}
+			target_inode.direct_ptr[blk_idx] = new_blk;
+			memset(buf, 0, BLOCK_SIZE);
+		} else {
+			bio_read(target_inode.direct_ptr[blk_idx], buf);
+		}
+
+		memcpy(buf + blk_offset, buffer + bytes_written, bytes_to_write);
+		bio_write(target_inode.direct_ptr[blk_idx], buf);
+
+		bytes_written += bytes_to_write;
+	}
 
 	// Step 3: Write the correct amount of data from offset to disk
 
 	// Step 4: Update the inode info and write it to disk
+	if (offset + bytes_written > target_inode.size) {
+		target_inode.size = offset + bytes_written;
+	}
+	time(&target_inode.vstat.st_mtime);
+	writei(target_inode.ino, &target_inode);
 
 	// Note: this function should return the amount of bytes you write to disk
-	return size;
+	return bytes_written;
 }
 
 static int rufs_unlink(const char *path) {
 
 	// Step 1: Use dirname() and basename() to separate parent directory path and target file name
+	char parent_buf[PATH_MAX];
+	char base_buf[PATH_MAX];
+	strncpy(parent_buf, path, PATH_MAX - 1);
+	parent_buf[PATH_MAX - 1] = '\0';
+	strncpy(base_buf, path, PATH_MAX - 1);
+	base_buf[PATH_MAX - 1] = '\0';
 
-	// Step 2: Call get_node_by_path() to get inode of target file
+	char *parent_path = dirname(parent_buf);
+	char *base_name   = basename(base_buf);
+
+	// Step 2: Call get_node_by_path() to get inode of parent directory
+	struct inode target_inode;
+	if (get_node_by_path(parent_path, 0, &target_inode) < 0) {
+		return -ENOENT;
+	}
 
 	// Step 3: Clear data block bitmap of target file
+	unsigned char data_bitmap[BLOCK_SIZE];
+	bio_read(sb.d_bitmap_blk, data_bitmap);
+	for (int i = 0; i < 16; i++) {
+		if (target_inode.direct_ptr[i] != 0) {
+			unset_bitmap(data_bitmap, target_inode.direct_ptr[i] - sb.d_start_blk);
+			target_inode.direct_ptr[i] = 0;
+		}
+	}
+
+	bio_write(sb.d_bitmap_blk, data_bitmap);
 
 	// Step 4: Clear inode bitmap and its data block
+	unsigned char inode_bitmap[BLOCK_SIZE];
+	bio_read(sb.i_bitmap_blk, inode_bitmap);
+	unset_bitmap(inode_bitmap, target_inode.ino);
+	bio_write(sb.i_bitmap_blk, inode_bitmap);
+
+	target_inode.valid = 0;
+	target_inode.size = 0;
+	target_inode.link = 0;
+	writei(target_inode.ino, &target_inode);
 
 	// Step 5: Call get_node_by_path() to get inode of parent directory
+	get_node_by_path(parent_path, 0, &target_inode);
 
 	// Step 6: Call dir_remove() to remove directory entry of target file in its parent directory
+	dir_remove(target_inode, base_name, strlen(base_name));
 
 	return 0;
 }
