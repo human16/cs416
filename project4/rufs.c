@@ -152,6 +152,10 @@ int dir_add(struct inode dir_inode, uint16_t f_ino, const char *fname, size_t na
 	char buf[BLOCK_SIZE];
 	struct dirent *entries = (struct dirent *)buf;
 
+	if (name_len >= sizeof(entries[0].name)) {
+		return -ENAMETOOLONG;
+	}
+
 	int free_blk_idx = -1;
 	int free_entry_idx = -1;
 
@@ -267,12 +271,25 @@ int get_node_by_path(const char *path, uint16_t ino, struct inode *inode) {
 	// Note: You could either implement it in a iterative way or recursive way
 	if (strcmp(path, "/") == 0) {
 		readi(ino, inode);
+		if (!inode->valid) {
+			return -ENOENT;
+		}
 		return 0;
 	}
 
 	char *mod_path = strdup(path);
 	char *token = strtok(mod_path, "/");
 	while (token != NULL) {
+		readi(ino, inode);
+		if (!inode->valid) {
+			free(mod_path);
+			return -ENOENT;
+		}
+		if (inode->type != S_IFDIR) {
+			free(mod_path);
+			return -ENOTDIR;
+		}
+
 		struct dirent dir_entry;
 		if (dir_find(ino, token, strlen(token), &dir_entry) < 0) {
 			free(mod_path);
@@ -285,6 +302,11 @@ int get_node_by_path(const char *path, uint16_t ino, struct inode *inode) {
 	}
 
 	free(mod_path);
+
+	readi(ino, inode);
+	if (!inode->valid) {
+		return -ENOENT;
+	}
 
 	return 0;
 }
@@ -407,11 +429,7 @@ static int rufs_getattr(const char *path, struct stat *stbuf) {
 	stbuf->st_gid    = getgid();
 	stbuf->st_size   = inode.size;
 	stbuf->st_nlink  = inode.link;
-	if (inode.type == S_IFDIR) {
-		stbuf->st_mode = S_IFDIR | 0755;
-	} else {
-		stbuf->st_mode = S_IFREG | 0644;
-	}
+	stbuf->st_mode   = inode.vstat.st_mode;
 	stbuf->st_mtime  = inode.vstat.st_mtime;
 
 	return 0;
@@ -486,21 +504,23 @@ static int rufs_mkdir(const char *path, mode_t mode) {
 		return -ENOENT;
 	}
 
+	struct dirent dir_entry;
+	if (dir_find(parent_inode.ino, base_name, strlen(base_name), &dir_entry) == 0) {
+		return -EEXIST;
+	}
+
 	// Step 3: Call get_avail_ino() to get an available inode number
 	int ino = get_avail_ino();
 	if (ino < 0) {
 		return -ENOSPC;
 	}
 
-	// Step 4: Call dir_add() to add directory entry of target directory to parent directory
-	int ret = dir_add(parent_inode, (uint16_t)ino, base_name, strlen(base_name));
-	if (ret < 0) {
-		return ret;
-	}
-
-	// Step 5: Update inode for target directory
+	// Step 4: Update inode for target directory
 	int new_blk = get_avail_blkno();
 	if (new_blk < 0) {
+		bio_read(sb.i_bitmap_blk, inode_bitmap);
+		unset_bitmap(inode_bitmap, ino);
+		bio_write(sb.i_bitmap_blk, inode_bitmap);
 		return -ENOSPC;
 	}
 
@@ -516,6 +536,18 @@ static int rufs_mkdir(const char *path, mode_t mode) {
 	char zero_blk[BLOCK_SIZE];
 	memset(zero_blk, 0, BLOCK_SIZE);
 	bio_write(new_blk, zero_blk);
+
+	// Step 5: Call dir_add() to add directory entry of target directory to parent directory
+	int ret = dir_add(parent_inode, (uint16_t)ino, base_name, strlen(base_name));
+	if (ret < 0) {
+		bio_read(sb.i_bitmap_blk, inode_bitmap);
+		unset_bitmap(inode_bitmap, ino);
+		bio_write(sb.i_bitmap_blk, inode_bitmap);
+		bio_read(sb.d_bitmap_blk, data_bitmap);
+		unset_bitmap(data_bitmap, new_blk - sb.d_start_blk);
+		bio_write(sb.d_bitmap_blk, data_bitmap);
+		return ret;
+	}
 
 	time(&new_inode.vstat.st_mtime);
 	new_inode.vstat.st_mode  = S_IFDIR | mode;
@@ -624,6 +656,11 @@ static int rufs_create(const char *path, mode_t mode, struct fuse_file_info *fi)
 		return -ENOENT;
 	}
 
+	struct dirent dir_entry;
+	if (dir_find(parent_inode.ino, base_name, strlen(base_name), &dir_entry) == 0) {
+		return -EEXIST;
+	}
+
 	// Step 3: Call get_avail_ino() to get an available inode number
 	int ino = get_avail_ino();
 	if (ino < 0) {
@@ -633,6 +670,9 @@ static int rufs_create(const char *path, mode_t mode, struct fuse_file_info *fi)
 	// Step 4: Call dir_add() to add directory entry of target file to parent directory
 	int ret = dir_add(parent_inode, (uint16_t)ino, base_name, strlen(base_name));
 	if (ret < 0) {
+		bio_read(sb.i_bitmap_blk, inode_bitmap);
+		unset_bitmap(inode_bitmap, ino);
+		bio_write(sb.i_bitmap_blk, inode_bitmap);
 		return ret;
 	}
 
